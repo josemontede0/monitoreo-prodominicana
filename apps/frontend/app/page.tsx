@@ -1,5 +1,5 @@
 'use client';
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Image from 'next/image';
 import { useMonitor } from '../hooks/useMonitor';
@@ -20,6 +20,36 @@ export default function Home() {
 
 function Panel() {
   const { services, alerts, connected, user, logout, addService, removeService, checkNow } = useMonitor();
+  // El boton Verificar dispara la comprobacion de todos los servicios y el backend
+  // responde al instante, antes de terminarla: los resultados llegan despues por
+  // WebSocket. Sin esto, el clic no se notaba y se pulsaba tres veces seguidas.
+  const [verificando, setVerificando] = useState(false);
+  // Los servicios en un ref para poder vigilar, dentro de la espera, si ya llego una
+  // tanda nueva: el hook los reemplaza por un arreglo distinto en cada actualizacion.
+  const serviciosRef = useRef(services);
+  useEffect(() => {
+    serviciosRef.current = services;
+  }, [services]);
+
+  const verificar = async () => {
+    if (verificando) return;
+    setVerificando(true);
+    const antes = serviciosRef.current;
+    try {
+      await checkNow();
+      // Se espera a que lleguen los resultados, con tope de 15 s por si alguna URL
+      // tarda mas de la cuenta o el WebSocket esta caido.
+      const limite = Date.now() + 15000;
+      while (serviciosRef.current === antes && Date.now() < limite) {
+        await new Promise(r => setTimeout(r, 200));
+      }
+    } catch {
+      // Un fallo de red no deja el boton girando para siempre.
+    } finally {
+      setVerificando(false);
+    }
+  };
+
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ name: '', url: '', interval: 60 });
   const router = useRouter();
@@ -69,8 +99,13 @@ function Panel() {
                 {user.department && <span className="text-xs text-gray-500">— {user.department}</span>}
               </div>
             )}
-            <button onClick={checkNow} className="flex items-center gap-2 bg-gray-700 hover:bg-gray-600 text-white px-4 py-2 rounded-lg text-sm transition">
-              <RefreshCw className="w-4 h-4" /> Verificar
+            <button
+              onClick={verificar}
+              disabled={verificando}
+              className="flex items-center gap-2 bg-gray-700 hover:bg-gray-600 disabled:opacity-60 disabled:cursor-wait text-white px-4 py-2 rounded-lg text-sm transition"
+            >
+              <RefreshCw className={`w-4 h-4 ${verificando ? 'animate-spin' : ''}`} />
+              {verificando ? 'Verificando...' : 'Verificar'}
             </button>
             <button onClick={() => setShowForm(true)} className="flex items-center gap-2 bg-red-700 hover:bg-red-600 text-white px-4 py-2 rounded-lg text-sm transition">
               <Plus className="w-4 h-4" /> Agregar

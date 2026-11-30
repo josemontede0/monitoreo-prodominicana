@@ -32,6 +32,10 @@ export default function ProjectsTab({
   const [showForm, setShowForm] = useState(false);
   const [editando, setEditando] = useState<Project | null>(null);
   const [actionError, setActionError] = useState('');
+  // Proyecto en espera de confirmacion para borrarse. Borrar se lleva por delante
+  // sus modulos y sus adjuntos, y no hay papelera: por eso se pregunta.
+  const [aBorrar, setABorrar] = useState<Project | null>(null);
+  const [borrando, setBorrando] = useState(false);
 
   const userName = (username: string) =>
     users.find(u => u.username === username)?.name ?? username;
@@ -44,6 +48,9 @@ export default function ProjectsTab({
       .map(palabra => palabra[0])
       .join('')
       .toUpperCase();
+
+  const archivosDe = (project: Project) =>
+    (project.modules ?? []).reduce((total, m) => total + (m.files ?? []).length, 0);
 
   // Quien participa en el proyecto, sin repetir, mirando todos sus modulos.
   const personasDe = (project: Project) =>
@@ -59,12 +66,18 @@ export default function ProjectsTab({
     setShowForm(true);
   };
 
-  const handleRemove = async (id: number) => {
+  const confirmarBorrado = async () => {
+    if (!aBorrar) return;
+    setBorrando(true);
     setActionError('');
     try {
-      await removeProject(id);
+      await removeProject(aBorrar.id);
+      setABorrar(null);
     } catch (e) {
       setActionError(e instanceof Error ? e.message : 'No se pudo borrar el proyecto');
+      setABorrar(null);
+    } finally {
+      setBorrando(false);
     }
   };
 
@@ -135,7 +148,7 @@ export default function ProjectsTab({
                 <Pencil className="w-4 h-4" />
               </button>
               <button
-                onClick={e => { e.stopPropagation(); handleRemove(project.id); }}
+                onClick={e => { e.stopPropagation(); setABorrar(project); }}
                 className="text-gray-600 hover:text-red-400 transition"
                 aria-label={'Borrar ' + project.name}
               >
@@ -188,6 +201,45 @@ export default function ProjectsTab({
           )}
         </div>
       ))}
+
+      {aBorrar && (
+        <div
+          onClick={() => !borrando && setABorrar(null)}
+          className="fixed inset-0 bg-black/40 backdrop-blur-md flex items-center justify-center z-50 p-4"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="bg-gray-900 rounded-2xl w-full max-w-sm border border-gray-700 p-6"
+          >
+            <h2 className="text-lg font-bold text-white">Eliminar proyecto</h2>
+            <p className="text-sm text-gray-300 mt-3">
+              Se va a eliminar <span className="font-semibold text-white">{aBorrar.name}</span>.
+            </p>
+            {/* Se dice que se pierde exactamente, porque no hay vuelta atras. */}
+            <p className="text-xs text-gray-500 mt-2">
+              Con el se borran sus {(aBorrar.modules ?? []).length} modulos
+              {archivosDe(aBorrar) > 0 && ' y ' + archivosDe(aBorrar) + ' archivo(s) adjunto(s)'}.
+              Esta accion no se puede deshacer.
+            </p>
+            <div className="flex gap-3 mt-6">
+              <button
+                onClick={() => setABorrar(null)}
+                disabled={borrando}
+                className="flex-1 bg-gray-700 hover:bg-gray-600 disabled:opacity-50 text-white py-2 rounded-lg transition"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={confirmarBorrado}
+                disabled={borrando}
+                className="flex-1 bg-red-700 hover:bg-red-600 disabled:opacity-50 text-white py-2 rounded-lg transition font-semibold"
+              >
+                {borrando ? 'Eliminando...' : 'Eliminar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showForm && (
         <ProjectForm
