@@ -51,7 +51,7 @@ function Panel() {
       <header className="bg-gray-900 border-b border-gray-800 px-6 py-4">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <Image src="/favicon.png" alt="ProDominicana" width={40} height={40} className="rounded-lg" />
+            <Image src="/favicon.png" alt="ProDominicana" width={449} height={555} className="h-10 w-auto rounded-lg" />
             <div>
               <h1 className="text-xl font-bold text-white">MonitoreoApp ProDominicana</h1>
               <p className="text-xs text-gray-400">Sistema de monitoreo en tiempo real</p>

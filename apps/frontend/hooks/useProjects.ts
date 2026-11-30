@@ -55,12 +55,52 @@ export function progressTextClass(progress: number) {
   return 'text-red-400';
 }
 
+// Ficha de un archivo adjunto. El contenido se descarga del backend; aqui solo
+// viaja la descripcion.
+export interface ModuleFile {
+  id: string;
+  name: string;
+  size: number;
+  mime: string;
+  uploadedAt: string;
+}
+
 export interface ProjectModule {
   id: number;
   name: string;
   done: boolean;
   // Usuarios responsables del modulo; admite varios.
   assignedTo: string[];
+  // Los administra el backend con sus propias rutas; no se mandan en un PATCH.
+  files: ModuleFile[];
+}
+
+// Misma lista que el backend (MIMES_VISUALIZABLES). Aqui solo decide si se ofrece el
+// boton de ver; quien manda es el servidor, que devuelve 415 para lo demas.
+const MIMES_VISUALIZABLES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+  'application/pdf',
+  'text/plain',
+]);
+
+export function esVisualizable(mime: string) {
+  return MIMES_VISUALIZABLES.has(mime);
+}
+
+export function esImagen(mime: string) {
+  return mime.startsWith('image/') && MIMES_VISUALIZABLES.has(mime);
+}
+
+/** 1.2 MB, 340 KB, 980 B: tamanos legibles para la lista de adjuntos. */
+export function formatTamano(bytes: number) {
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
+  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
 export interface Project {

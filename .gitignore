@@ -16,6 +16,7 @@ build/
 # Data files
 apps/backend/services.json
 apps/backend/projects.json
+apps/backend/uploads/
 
 # Logs
 *.log

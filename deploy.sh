@@ -122,19 +122,20 @@ ssh "$SERVIDOR" "rm -rf '${RUTA}.prev' && cp -a '${RUTA}' '${RUTA}.prev' 2>/dev/
 
 echo "==> Copiando al servidor"
 ssh "$SERVIDOR" "mkdir -p '$RUTA'"
-# services.json y projects.json son la base de datos de la app: sin excluirlos,
-# --delete se llevaria por delante todo el historial y los proyectos.
+# services.json, projects.json y uploads/ son los datos de la app: sin excluirlos,
+# --delete se llevaria por delante el historial, los proyectos y los adjuntos.
 rsync -rlt --delete \
   --exclude 'backend/.env' \
   --exclude 'backend/services.json' \
   --exclude 'backend/projects.json' \
+  --exclude 'backend/uploads' \
   deploy/ "$SERVIDOR:$RUTA/"
 
 echo "==> Reiniciando pm2"
 ssh "$SERVIDOR" "cd '$RUTA' && (pm2 restart monitoreo-backend monitoreo-frontend --update-env || pm2 start ecosystem.config.js) && pm2 save && sleep 3 && pm2 logs monitoreo-backend --lines 10 --nostream"
 
 echo "Listo. Para volver a la version anterior:"
-echo "  ssh $SERVIDOR \"rsync -a --delete --exclude backend/.env --exclude 'backend/*.json' ${RUTA}.prev/ ${RUTA}/ && pm2 restart monitoreo-backend monitoreo-frontend\""
+echo "  ssh $SERVIDOR \"rsync -a --delete --exclude backend/.env --exclude 'backend/*.json' --exclude backend/uploads ${RUTA}.prev/ ${RUTA}/ && pm2 restart monitoreo-backend monitoreo-frontend\""
 echo
 echo "NOTAS para la primera vez (en el servidor, a mano):"
 echo "  1. mkdir -p $RUTA/backend && nano $RUTA/backend/.env   (PORT, JWT_SECRET, SMTP_*, LDAP_*)"

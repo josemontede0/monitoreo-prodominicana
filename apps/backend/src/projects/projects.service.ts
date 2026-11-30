@@ -5,13 +5,49 @@ import { AuthService } from "../auth/auth.service";
 import { ServicesService } from "../services/services.service";
 import {
   PROJECT_STATUSES,
+  ModuleFile,
   Project,
   ProjectInput,
   ProjectModule,
   ProjectStatus,
 } from "./project.interface";
+import { randomUUID } from "crypto";
 
 const DB_FILE = path.join(process.cwd(), "projects.json");
+
+// Los adjuntos van al disco, no a projects.json: ese archivo se reescribe entero en
+// cada guardado y meter archivos dentro lo volveria lento y fragil.
+const UPLOADS_DIR = path.join(process.cwd(), "uploads");
+
+// Tope por archivo. El mismo numero esta en el interceptor del controlador, que es
+// quien corta la subida antes de llenar la memoria; aqui se repite como ultima red.
+export const MAX_FILE_SIZE = 10 * 1024 * 1024;
+
+// Tipos que el navegador puede mostrar sin riesgo de ejecutar nada en el dominio de
+// la app. Fuera quedan a proposito image/svg+xml (un SVG admite <script>) y cualquier
+// cosa de texto enriquecido o HTML: esos se siguen descargando.
+const MIMES_VISUALIZABLES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "image/bmp",
+  "application/pdf",
+  "text/plain",
+]);
+
+export function esVisualizable(mime: string): boolean {
+  return MIMES_VISUALIZABLES.has(mime);
+}
+
+// Lo que se recibe de multer. Se declara a mano para no depender de @types/multer.
+export interface ArchivoSubido {
+  originalname: string;
+  mimetype: string;
+  size: number;
+  buffer: Buffer;
+}
 
 // Tope del .env de un proyecto. Un archivo de verdad no se acerca, pero projects.json
 // se reescribe completo en cada guardado y un pegado accidental lo dejaria inmanejable.
@@ -34,6 +70,7 @@ function defaultModules(): ProjectModule[] {
     name,
     done: false,
     assignedTo: [],
+    files: [],
   }));
 }
 
@@ -75,7 +112,12 @@ export class ProjectsService implements OnModuleInit {
       this.startEmptyAfterBackup("projects.json no contiene un arreglo");
       return;
     }
-    this.projects = parsed;
+    // Los proyectos guardados antes de que existieran los adjuntos no traen "files".
+    // Se normaliza al cargar para que el resto del codigo no tenga que preguntarlo.
+    this.projects = (parsed as Project[]).map((p) => ({
+      ...p,
+      modules: (p.modules ?? []).map((m) => ({ ...m, files: m.files ?? [] })),
+    }));
   }
 
   // Un archivo que no se puede leer se aparta antes de arrancar vacio. Sin esto, la
@@ -142,7 +184,7 @@ export class ProjectsService implements OnModuleInit {
   add(input: ProjectInput): Project {
     this.reloadIfChangedOnDisk();
     const modules =
-      input.modules === undefined ? defaultModules() : this.cleanModules(input.modules);
+      input.modules === undefined ? defaultModules() : this.cleanModules(input.modules, []);
     const project: Project = {
       id: this.nextId(),
       name: this.cleanName(input.name),
@@ -182,7 +224,8 @@ export class ProjectsService implements OnModuleInit {
     if (input.endDate !== undefined) changes.endDate = this.cleanDate(input.endDate);
     // El progreso no se toca directamente: solo se mueve cuando cambian los modulos.
     if (input.modules !== undefined) {
-      changes.modules = this.cleanModules(input.modules);
+      // Los adjuntos no viajan en el cuerpo: se arrastran de los modulos actuales.
+      changes.modules = this.cleanModules(input.modules, this.projects[index].modules ?? []);
       changes.progress = progressFromModules(changes.modules);
     }
 
@@ -205,7 +248,124 @@ export class ProjectsService implements OnModuleInit {
     if (filtered.length === previous.length) return false;
     this.projects = filtered;
     this.commit(previous);
+    // Los adjuntos se borran despues de que el guardado haya ido bien: si se
+    // borraran antes y la escritura fallara, el proyecto seguiria listando
+    // archivos que ya no existen.
+    try {
+      fs.rmSync(path.join(UPLOADS_DIR, String(id)), { recursive: true, force: true });
+    } catch (e: any) {
+      this.logger.error("No se pudieron borrar los adjuntos del proyecto " + id + ": " + e.message);
+    }
     return true;
+  }
+
+  // --- Adjuntos de los modulos ---
+
+  addFile(projectId: number, moduleId: number, archivo: ArchivoSubido): Project | null {
+    this.reloadIfChangedOnDisk();
+    const index = this.projects.findIndex((p) => p.id === projectId);
+    if (index === -1) return null;
+    const project = this.projects[index];
+    const modIndex = (project.modules ?? []).findIndex((m) => m.id === moduleId);
+    if (modIndex === -1) return null;
+
+    if (!archivo || !archivo.buffer) {
+      throw new BadRequestException("No llego ningun archivo");
+    }
+    if (archivo.size > MAX_FILE_SIZE) {
+      throw new BadRequestException("El archivo supera los 10 MB");
+    }
+
+    const meta: ModuleFile = {
+      id: randomUUID(),
+      name: this.cleanFileName(archivo.originalname),
+      size: archivo.size,
+      mime: typeof archivo.mimetype === "string" && archivo.mimetype !== ""
+        ? archivo.mimetype
+        : "application/octet-stream",
+      uploadedAt: new Date().toISOString(),
+    };
+
+    const carpeta = path.join(UPLOADS_DIR, String(projectId));
+    const destino = path.join(carpeta, meta.id);
+    fs.mkdirSync(carpeta, { recursive: true });
+    // Primero el archivo, despues la ficha: al reves, un fallo de escritura dejaria
+    // un adjunto en la lista que no se puede descargar.
+    fs.writeFileSync(destino, archivo.buffer);
+
+    const modules = project.modules.map((m, i) =>
+      i === modIndex ? { ...m, files: [...(m.files ?? []), meta] } : m,
+    );
+    const updated: Project = { ...project, modules };
+    const previous = this.projects;
+    this.projects = previous.map((p, i) => (i === index ? updated : p));
+    try {
+      this.commit(previous);
+    } catch (e) {
+      // commit ya devolvio la lista a su estado anterior; falta retirar el archivo
+      // que acaba de quedar huerfano en disco.
+      try {
+        fs.rmSync(destino, { force: true });
+      } catch {
+        /* se registra abajo con el error original */
+      }
+      throw e;
+    }
+    return updated;
+  }
+
+  /** Devuelve la ficha y la ruta en disco, o null si no existe. */
+  findFile(projectId: number, moduleId: number, fileId: string): { meta: ModuleFile; ruta: string } | null {
+    this.reloadIfChangedOnDisk();
+    const project = this.projects.find((p) => p.id === projectId);
+    const modulo = (project?.modules ?? []).find((m) => m.id === moduleId);
+    const meta = (modulo?.files ?? []).find((f) => f.id === fileId);
+    if (!meta) return null;
+    // La ruta se arma con el id guardado, no con lo que llego por la URL, asi que
+    // no hay forma de salirse de uploads/ con un "..".
+    const ruta = path.join(UPLOADS_DIR, String(projectId), meta.id);
+    if (!fs.existsSync(ruta)) return null;
+    return { meta, ruta };
+  }
+
+  removeFile(projectId: number, moduleId: number, fileId: string): Project | null {
+    this.reloadIfChangedOnDisk();
+    const index = this.projects.findIndex((p) => p.id === projectId);
+    if (index === -1) return null;
+    const project = this.projects[index];
+    const modIndex = (project.modules ?? []).findIndex((m) => m.id === moduleId);
+    if (modIndex === -1) return null;
+    const existe = (project.modules[modIndex].files ?? []).some((f) => f.id === fileId);
+    if (!existe) return null;
+
+    const modules = project.modules.map((m, i) =>
+      i === modIndex ? { ...m, files: (m.files ?? []).filter((f) => f.id !== fileId) } : m,
+    );
+    const updated: Project = { ...project, modules };
+    const previous = this.projects;
+    this.projects = previous.map((p, i) => (i === index ? updated : p));
+    this.commit(previous);
+
+    try {
+      fs.rmSync(path.join(UPLOADS_DIR, String(projectId), fileId), { force: true });
+    } catch (e: any) {
+      // El adjunto ya no figura en el proyecto; un archivo suelto en disco no
+      // justifica devolver un error al usuario.
+      this.logger.error("No se pudo borrar el archivo " + fileId + ": " + e.message);
+    }
+    return updated;
+  }
+
+  // El nombre solo se usa para mostrarlo y para la descarga. Se limpia de separadores
+  // y caracteres de control para que no pueda interpretarse como una ruta ni romper
+  // la cabecera Content-Disposition.
+  private cleanFileName(value: unknown): string {
+    const bruto = typeof value === "string" ? value : "";
+    const limpio = path
+      .basename(bruto)
+      .replace(/[\x00-\x1f\x7f"\\]/g, "")
+      .trim();
+    return limpio === "" ? "archivo" : limpio.slice(0, 120);
   }
 
   private nextId(): number {
@@ -276,7 +436,7 @@ export class ProjectsService implements OnModuleInit {
 
   // El id sale de la posicion en la lista, asi no hay forma de que lleguen repetidos
   // ni de que un id inventado por el cliente pise a otro modulo.
-  private cleanModules(value: unknown): ProjectModule[] {
+  private cleanModules(value: unknown, actuales: ProjectModule[]): ProjectModule[] {
     if (!Array.isArray(value)) {
       throw new BadRequestException("Los modulos deben venir en una lista");
     }
@@ -291,6 +451,10 @@ export class ProjectsService implements OnModuleInit {
         name,
         done: raw.done === true,
         assignedTo: this.cleanModuleAssignees(raw.assignedTo),
+        // Por posicion, que es como se identifican los modulos aqui: el modulo 3
+        // sigue siendo el tercero de la lista. Reordenar los modulos mueve los
+        // adjuntos con la posicion, no con el nombre.
+        files: actuales[index]?.files ?? [],
       };
     });
   }
